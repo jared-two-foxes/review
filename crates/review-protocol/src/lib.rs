@@ -34,6 +34,8 @@ pub enum ReviewReason {
     NetworkFailure,
     #[serde(rename = "PROVIDER_FAILURE")]
     ProviderFailure,
+    #[serde(rename = "PROVIDER_PAYMENT_REQUIRED")]
+    ProviderPaymentRequired,
     #[serde(rename = "RATE_LIMITED")]
     RateLimited,
 }
@@ -160,7 +162,7 @@ fn review_schema() -> String {
     },
     "reason": {
       "type": "string",
-      "enum": ["REVIEW_ENGINE_NOT_AVAILABLE", "REVIEW_COMPLETED", "MODEL_FAILURE", "BUDGET_EXHAUSTED", "SESSION_STALLED", "LIMIT_EXCEEDED", "CANCELLED", "AUTHENTICATION_FAILURE", "NETWORK_FAILURE", "PROVIDER_FAILURE", "RATE_LIMITED"]
+      "enum": ["REVIEW_ENGINE_NOT_AVAILABLE", "REVIEW_COMPLETED", "MODEL_FAILURE", "BUDGET_EXHAUSTED", "SESSION_STALLED", "LIMIT_EXCEEDED", "CANCELLED", "AUTHENTICATION_FAILURE", "NETWORK_FAILURE", "PROVIDER_FAILURE", "PROVIDER_PAYMENT_REQUIRED", "RATE_LIMITED"]
     },
     "review_id": {
       "type": "string"

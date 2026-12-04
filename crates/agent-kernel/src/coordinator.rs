@@ -256,6 +256,7 @@ where
                             crate::model::ModelError::Authentication(_) => "authentication",
                             crate::model::ModelError::Network(_) | crate::model::ModelError::Timeout(_) => "network",
                             crate::model::ModelError::RateLimit(_) => "rate_limit",
+                            crate::model::ModelError::PaymentRequired => "payment_required",
                             crate::model::ModelError::ApiError(_) => "provider",
                         }}).to_string()),
                     );

@@ -327,6 +327,7 @@ fn openai_provider_maps_http_failures_to_typed_model_errors() {
         ),
         (429_u16, r#"{"error":{"message":"slow down"}}"#, true),
         (401_u16, r#"{"error":{"message":"private credential failure"}}"#, false),
+        (402_u16, r#"{"error":{"message":"Insufficient balance"}}"#, false),
         (403_u16, r#"{"error":{"message":"private credential failure"}}"#, false),
     ];
     let request = CanonicalModelRequest {
@@ -371,6 +372,7 @@ fn openai_provider_maps_http_failures_to_typed_model_errors() {
         server.join().expect("provider server thread");
 
         match (rate_limited, error) {
+            (false, ModelError::PaymentRequired) => assert_eq!(status, 402),
             (false, ModelError::Authentication(message)) => {
                 assert!(matches!(status, 401 | 403));
                 assert!(message.contains(&status.to_string()));
