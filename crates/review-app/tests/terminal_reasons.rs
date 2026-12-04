@@ -87,11 +87,12 @@ fn run(provider: impl ModelProvider, config: ReviewConfig, cancel: Option<&Atomi
 
 #[test]
 fn model_failures_report_their_typed_reason() {
-    let cases: [(fn() -> ModelError, &str); 5] = [
+    let cases: [(fn() -> ModelError, &str); 6] = [
         (|| ModelError::Authentication("no".into()), "AUTHENTICATION_FAILURE"),
         (|| ModelError::Network("down".into()), "NETWORK_FAILURE"),
         (|| ModelError::Timeout("slow".into()), "NETWORK_FAILURE"),
         (|| ModelError::RateLimit("slow down".into()), "RATE_LIMITED"),
+        (|| ModelError::PaymentRequired, "PROVIDER_PAYMENT_REQUIRED"),
         (|| ModelError::ApiError("500".into()), "PROVIDER_FAILURE"),
     ];
     for (error, expected) in cases {

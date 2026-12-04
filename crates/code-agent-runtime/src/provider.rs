@@ -940,6 +940,8 @@ impl OpenAiProvider {
         let status = resp.status();
         if matches!(status.as_u16(), 401 | 403) {
             return Err(ModelError::Authentication(format!("HTTP {}", status.as_u16())));
+        } else if status == reqwest::StatusCode::PAYMENT_REQUIRED {
+            return Err(ModelError::PaymentRequired);
         } else if status.as_u16() == 429 {
             return Err(ModelError::RateLimit(format!(
                 "Rate limit: {}",

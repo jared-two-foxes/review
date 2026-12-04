@@ -9,6 +9,7 @@ pub enum ModelError {
     Authentication(String),
     Network(String),
     Timeout(String),
+    PaymentRequired,
     ApiError(String),
     RateLimit(String),
 }

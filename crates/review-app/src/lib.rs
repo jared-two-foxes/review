@@ -1048,6 +1048,7 @@ impl AgentApplication for ReviewApplication {
                 .and_then(|v| v["category"].as_str().map(str::to_owned)).as_deref() {
                     Some("authentication") => ReviewReason::AuthenticationFailure,
                     Some("network") => ReviewReason::NetworkFailure,
+                    Some("payment_required") => ReviewReason::ProviderPaymentRequired,
                     Some("provider") => ReviewReason::ProviderFailure,
                     Some("rate_limit") => ReviewReason::RateLimited,
                     _ => ReviewReason::ModelFailure,
