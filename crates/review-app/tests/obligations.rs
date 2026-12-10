@@ -122,6 +122,49 @@ fn run(request: &ReviewRequest, actions: Vec<ModelAction>, config: ReviewConfig)
     (result, rejected, seen)
 }
 
+#[test]
+fn a_v2_checkpoint_resumes_only_with_the_same_obligations_and_context() {
+    let dir = fixture();
+    let artifacts = tempfile::tempdir().unwrap();
+    let checkpoint = artifacts.path().join("review.cp");
+    let original = request(dir.path(), "review.request/v2", Some(CONTEXT), Some(two_obligations()));
+    // Stop after one turn, leaving a checkpoint behind.
+    let config = ReviewConfig { max_turns: 1, checkpoint_path: Some(checkpoint.clone()), ..Default::default() };
+    let (result, _, _) = run(&original, inspect(), config);
+    assert!(matches!(result.status, ReviewStatus::Indeterminate));
+    assert!(checkpoint.exists());
+
+    let resume = ReviewConfig { checkpoint_path: Some(checkpoint.clone()), resume: true, ..Default::default() };
+    // Changed obligations, or a changed question, are refused, naming `obligations`.
+    let mut fewer = original.clone();
+    fewer.obligations = Some(vec![obligation("requirement:SA-1.a", "Is the greeting renamed?")]);
+    let mut reworded = original.clone();
+    reworded.obligations = Some(vec![
+        obligation("requirement:SA-1.a", "Is the greeting renamed?"),
+        obligation("requirement:SA-1.b", "Is the old greeting removed everywhere?"),
+    ]);
+    for changed in [&fewer, &reworded] {
+        let error = review_app::preflight_resume(changed, &resume).unwrap_err();
+        assert!(error.contains("differs in: obligations"), "{error}");
+        assert!(!error.contains("context"), "{error}");
+    }
+    // A changed context is refused, naming `context`.
+    let mut other_context = original.clone();
+    other_context.context = Some("Ticket SA-2: something else.".into());
+    let error = review_app::preflight_resume(&other_context, &resume).unwrap_err();
+    assert!(error.contains("differs in: context"), "{error}");
+
+    // The identical request resumes and finishes the review.
+    review_app::preflight_resume(&original, &resume).unwrap();
+    let mut actions = inspect();
+    actions.push(complete("done", false, &[("requirement:SA-1.a", "verified"), ("requirement:SA-1.b", "verified")]));
+    let (result, rejected, _) = run(&original, actions, ReviewConfig { max_turns: 20, ..resume });
+    assert_eq!(rejected, 0);
+    assert!(matches!(result.status, ReviewStatus::Approved));
+    assert_eq!(ids(&result), ["requirement:SA-1.a", "requirement:SA-1.b"]);
+}
+
+
 fn ids(result: &ReviewResult) -> Vec<&str> {
     result.obligation_assessments.iter().map(|a| a.obligation_id.as_str()).collect()
 }

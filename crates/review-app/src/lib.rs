@@ -193,6 +193,11 @@ fn load_requirements(request: &ReviewRequest) -> Result<Option<String>, String> 
 /// directory write the same requirements to a different file each time, and
 /// only the content matters.  `:working` has no immutable identity; the review
 /// state's content-id tracking covers that case.
+///
+/// For a v2 request the `context` takes the place of the requirements: it is
+/// bound by content (named `context`), or replaced by a resume identity.  The
+/// obligations are always bound, identity or not, and are named `obligations`.
+/// A v1 request adds no keys, so its fingerprint value and parts are unchanged.
 fn request_fingerprint(
     request: &ReviewRequest,
     requirements: &Option<String>,
@@ -211,10 +216,27 @@ fn request_fingerprint(
     if request_json.get("requirements").is_some() {
         request_json["requirements"] = Value::Null;
     }
+    let v2 = request.is_v2();
+    // The v2 context arrives as `requirements` below, so it is bound by content
+    // there (or by the resume identity), not twice.  It is set to null whether
+    // or not the request has one, so an absent context and a present one differ
+    // only in that content: a resume identity replaces both alike.
+    if v2 {
+        request_json["context"] = Value::Null;
+    }
     // Named inputs, recorded only so a refused resume can say which one differs.
     let sha = |text: &str| agent_kernel::checkpoint::fingerprint(text.as_bytes());
     let mut parts = std::collections::BTreeMap::new();
-    parts.insert("request".to_string(), sha(&request_json.to_string()));
+    if v2 {
+        // The obligations stay in the bound request; they get their own part
+        // so that a change to them is named `obligations` alone.
+        let mut rest = request_json.clone();
+        let obligations = rest.as_object_mut().and_then(|o| o.remove("obligations")).unwrap_or(Value::Null);
+        parts.insert("request".to_string(), sha(&rest.to_string()));
+        parts.insert("obligations".to_string(), sha(&obligations.to_string()));
+    } else {
+        parts.insert("request".to_string(), sha(&request_json.to_string()));
+    }
     parts.insert("base".to_string(), base.clone());
     parts.insert("head".to_string(), head.clone());
     let mut bound = json!({
@@ -232,7 +254,8 @@ fn request_fingerprint(
             parts.insert("resume_identity".to_string(), identity.to_string());
         }
         None => {
-            parts.insert("requirements".to_string(), sha(&json!(requirements).to_string()));
+            let name = if v2 { "context" } else { "requirements" };
+            parts.insert(name.to_string(), sha(&json!(requirements).to_string()));
         }
     }
     Ok(agent_kernel::checkpoint::RequestFingerprint::new(
@@ -1767,6 +1790,150 @@ mod tests {
             .as_bytes(),
         );
         assert_eq!(current.value, legacy);
+        std::fs::remove_dir_all(&repo).ok();
+    }
+
+    /// The fingerprint formula before v2 existed, for checking that v1
+    /// requests still produce exactly the same value and parts.
+    fn v1_fingerprint_before_v2(
+        request: &ReviewRequest,
+        requirements: &Option<String>,
+        identity: Option<&str>,
+    ) -> agent_kernel::checkpoint::RequestFingerprint {
+        let handle = open_repo(Path::new(&request.repository_path)).unwrap();
+        let base = ReviewTarget::parse(&handle, &request.base_ref).unwrap().label(&handle);
+        let head = ReviewTarget::parse(&handle, &request.head_ref).unwrap().label(&handle);
+        let mut request_json = serde_json::to_value(request).unwrap();
+        if request_json.get("requirements").is_some() {
+            request_json["requirements"] = Value::Null;
+        }
+        let sha = |text: &str| agent_kernel::checkpoint::fingerprint(text.as_bytes());
+        let mut parts = std::collections::BTreeMap::new();
+        parts.insert("request".to_string(), sha(&request_json.to_string()));
+        parts.insert("base".to_string(), base.clone());
+        parts.insert("head".to_string(), head.clone());
+        let mut bound = json!({"request": request_json, "base": base, "head": head, "requirements": requirements});
+        match identity {
+            Some(identity) => {
+                bound["requirements"] = Value::Null;
+                bound["requirements_identity"] = json!(identity);
+                parts.insert("resume_identity".to_string(), identity.to_string());
+            }
+            None => {
+                parts.insert("requirements".to_string(), sha(&json!(requirements).to_string()));
+            }
+        }
+        agent_kernel::checkpoint::RequestFingerprint::new(
+            agent_kernel::checkpoint::fingerprint(bound.to_string().as_bytes()),
+            parts,
+        )
+    }
+
+    #[test]
+    fn v1_fingerprints_are_unchanged_by_v2() {
+        let repo = init_repo("fp-v1-same");
+        let mut request = request_for("HEAD", repo.to_str().unwrap());
+        for requirements in [None, Some("/attempt/requirements.md".to_string())] {
+            request.requirements = requirements.clone();
+            for content in [None, Some("criteria".to_string())] {
+                for identity in [None, Some("criteria-v1")] {
+                    assert_eq!(
+                        request_fingerprint(&request, &content, identity).unwrap(),
+                        v1_fingerprint_before_v2(&request, &content, identity),
+                        "{requirements:?} {content:?} {identity:?}"
+                    );
+                }
+            }
+        }
+        std::fs::remove_dir_all(&repo).ok();
+    }
+
+    /// The names of the parts whose values differ between two fingerprints.
+    fn differing(
+        a: &agent_kernel::checkpoint::RequestFingerprint,
+        b: &agent_kernel::checkpoint::RequestFingerprint,
+    ) -> Vec<String> {
+        let names: std::collections::BTreeSet<&String> = a.parts.keys().chain(b.parts.keys()).collect();
+        names.into_iter().filter(|k| a.parts.get(*k) != b.parts.get(*k)).cloned().collect()
+    }
+
+    #[test]
+    fn v2_fingerprint_binds_obligations_and_context_and_names_them() {
+        let repo = init_repo("fp-v2");
+        let request = |context: &str, obligations: Value| {
+            let mut r = request_for("HEAD", repo.to_str().unwrap());
+            r.schema = "review.request/v2".into();
+            r.context = Some(context.into());
+            r.obligations = Some(serde_json::from_value(obligations).unwrap());
+            r
+        };
+        let fp = |r: &ReviewRequest, identity: Option<&str>| {
+            request_fingerprint(r, &load_requirements(r).unwrap(), identity).unwrap()
+        };
+        let both = json!([{"id": "a", "question": "A?"}, {"id": "b", "question": "B?"}]);
+        let a = fp(&request("Ticket", both.clone()), None);
+        assert_eq!(a, fp(&request("Ticket", both.clone()), None));
+        assert!(a.parts.contains_key("obligations") && a.parts.contains_key("context"), "{:?}", a.parts);
+        assert!(!a.parts.contains_key("requirements") && !a.parts.contains_key("resume_identity"));
+
+        // Any change to an id, a question, the order or the set of obligations.
+        for other in [
+            json!([{"id": "a2", "question": "A?"}, {"id": "b", "question": "B?"}]),
+            json!([{"id": "a", "question": "A changed?"}, {"id": "b", "question": "B?"}]),
+            json!([{"id": "b", "question": "B?"}, {"id": "a", "question": "A?"}]),
+            json!([{"id": "a", "question": "A?"}]),
+            json!([]),
+        ] {
+            let b = fp(&request("Ticket", other.clone()), None);
+            assert_ne!(a.value, b.value, "{other}");
+            assert_eq!(differing(&a, &b), ["obligations"], "{other}");
+        }
+        // An empty list and no list are different requests.
+        let mut none = request("Ticket", json!([]));
+        let empty = fp(&none, None);
+        none.obligations = None;
+        let absent = fp(&none, None);
+        assert_ne!(empty.value, absent.value);
+        assert_eq!(differing(&empty, &absent), ["obligations"]);
+
+        // The context is bound by content.
+        let c = fp(&request("Another ticket", both.clone()), None);
+        assert_ne!(a.value, c.value);
+        assert_eq!(differing(&a, &c), ["context"]);
+
+        // A resume identity replaces the context but not the obligations.
+        let i1 = fp(&request("Ticket", both.clone()), Some("criteria-v1"));
+        let i2 = fp(&request("Ticket plus attempt evidence", both.clone()), Some("criteria-v1"));
+        assert_eq!(i1, i2);
+        assert!(i1.parts.contains_key("resume_identity") && !i1.parts.contains_key("context"));
+        let i3 = fp(&request("Ticket", json!([{"id": "a", "question": "A?"}])), Some("criteria-v1"));
+        assert_ne!(i1.value, i3.value);
+        assert_eq!(differing(&i1, &i3), ["obligations"]);
+        let i4 = fp(&request("Ticket", both.clone()), Some("criteria-v2"));
+        assert_eq!(differing(&i1, &i4), ["resume_identity"]);
+
+        // An absent context differs from a present one only in the context:
+        // by content without an identity, not at all with one.
+        let mut without = request("Ticket", both.clone());
+        without.context = None;
+        assert_eq!(fp(&without, Some("criteria-v1")), i1);
+        let n = fp(&without, None);
+        assert_ne!(a.value, n.value);
+        assert_eq!(differing(&a, &n), ["context"]);
+
+        // The refusal names the differing input.
+        let message = agent_kernel::checkpoint::CheckpointError::FingerprintMismatch {
+            differing: differing(&i1, &i3)
+                .into_iter()
+                .map(|name| agent_kernel::checkpoint::PartMismatch {
+                    checkpoint: i1.parts.get(&name).cloned(),
+                    current: i3.parts.get(&name).cloned(),
+                    name,
+                })
+                .collect(),
+        }
+        .to_string();
+        assert!(message.contains("differs in: obligations"), "{message}");
         std::fs::remove_dir_all(&repo).ok();
     }
 
