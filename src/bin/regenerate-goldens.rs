@@ -60,6 +60,8 @@ fn build_request() -> ReviewRequest {
         base_ref: "HEAD~1".into(),
         head_ref: "HEAD".into(),
         requirements: None,
+        context: None,
+        obligations: None,
     }
 }
 

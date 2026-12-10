@@ -154,6 +154,8 @@ fn run_review(responses: Vec<CanonicalModelResponse>) -> ReviewResult {
         base_ref: "HEAD~1".into(),
         head_ref: "HEAD".into(),
         requirements: None,
+        context: None,
+        obligations: None,
     };
     coordinator.run(request)
 }
@@ -288,6 +290,8 @@ fn review_application_constructible_with_production_clock_and_id_generator() {
         base_ref: "HEAD~1".into(),
         head_ref: "HEAD".into(),
         requirements: None,
+        context: None,
+        obligations: None,
     };
     let result = coordinator.run(request);
 
@@ -314,6 +318,8 @@ fn build_system_instructions_returns_review_policy_naming_tool_and_completion() 
         base_ref: "HEAD~1".into(),
         head_ref: "HEAD".into(),
         requirements: None,
+        context: None,
+        obligations: None,
     };
     let init = app.initialize(&request).expect("initialize");
     let instructions = app.build_system_instructions(&init.initial_state);
@@ -351,6 +357,8 @@ fn finding_struct_supports_enriched_fields_and_prompt_describes_them() {
         base_ref: "HEAD~1".into(),
         head_ref: "HEAD".into(),
         requirements: None,
+        context: None,
+        obligations: None,
     };
     let init = app.initialize(&request).expect("initialize");
     let instructions = app.build_system_instructions(&init.initial_state);
@@ -443,6 +451,8 @@ fn requirements_appear_in_orientation_context() {
         base_ref: "HEAD~1".into(),
         head_ref: "HEAD".into(),
         requirements: Some("The change must add retry logic to the HTTP client.".into()),
+        context: None,
+        obligations: None,
     };
     let init = app.initialize(&request).expect("initialize");
     let context = app.build_context(&init.initial_state);
@@ -465,6 +475,8 @@ fn review_application_requests_project_guidance_tool() {
         base_ref: "HEAD~1".into(),
         head_ref: "HEAD".into(),
         requirements: None,
+        context: None,
+        obligations: None,
     };
     let init = app.initialize(&request).expect("initialize");
     assert!(
@@ -540,6 +552,8 @@ fn run_review_includes_project_guidance_in_initial_context() {
             base_ref: "HEAD~1".into(),
             head_ref: "HEAD".into(),
             requirements: None,
+            context: None,
+            obligations: None,
         },
         &ReviewConfig::default(),
         provider,
@@ -627,6 +641,8 @@ fn requirements_orientation_is_framed_as_data_for_analysis() {
             base_ref: "HEAD~1".into(),
             head_ref: "HEAD".into(),
             requirements: Some(requirements_path.to_string_lossy().into_owned()),
+            context: None,
+            obligations: None,
         },
         &ReviewConfig {
             model: "openai/test-model".into(),

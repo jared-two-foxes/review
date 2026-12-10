@@ -61,6 +61,10 @@
         }
       }
     },
+    "unanswered_obligations": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
     "skills": {
       "type": "array",
       "items": {

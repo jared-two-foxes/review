@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft/2020-12/schema",
+  "title": "Review Request v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "repository_path", "base_ref", "head_ref"],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "review.request/v2"
+    },
+    "repository_path": {
+      "type": "string"
+    },
+    "base_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "head_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "context": {
+      "description": "Free text that informs the review's judgement. Plain data: never read as a file path.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "obligations": {
+      "description": "Questions the review must answer, each with exactly one obligation_assessments entry. Ids must be unique (checked at validation, compared exactly). May be empty.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "question"],
+        "properties": {
+          "id": { "type": "string", "pattern": "\\S" },
+          "question": { "type": "string", "pattern": "\\S" }
+        }
+      }
+    }
+  }
+}

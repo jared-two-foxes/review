@@ -57,7 +57,7 @@ fn fixture(large_change: bool) -> tempfile::TempDir {
     dir
 }
 fn request(path: &Path) -> ReviewRequest {
-    ReviewRequest { schema: "review.request/v1".into(), repository_path: path.to_str().unwrap().into(), base_ref: "HEAD~1".into(), head_ref: "HEAD".into(), requirements: None }
+    ReviewRequest { schema: "review.request/v1".into(), repository_path: path.to_str().unwrap().into(), base_ref: "HEAD~1".into(), head_ref: "HEAD".into(), requirements: None, context: None, obligations: None }
 }
 fn summaries(events: &[LedgerEvent]) -> Vec<Value> {
     events.iter().filter(|e| e.event_type == "kernel.tool_completed").map(|e| serde_json::from_str(e.details.as_deref().unwrap()).unwrap()).collect()

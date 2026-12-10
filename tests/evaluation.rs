@@ -285,6 +285,8 @@ fn evaluates_each_seeded_repository_with_scripted_provider() {
             base_ref: "HEAD~1".into(),
             head_ref: "HEAD".into(),
             requirements: None,
+            context: None,
+            obligations: None,
         };
         let scripted_findings = if fixture.expected_verdict == "CHANGES_REQUESTED" {
             let message = if fixture.expected_finding_keywords.is_empty() {

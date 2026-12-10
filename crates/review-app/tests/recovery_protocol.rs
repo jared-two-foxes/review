@@ -12,6 +12,8 @@ fn setup_failure_has_a_valid_inspectable_run_identity() {
         base_ref: "HEAD".into(),
         head_ref: ":working".into(),
         requirements: None,
+        context: None,
+        obligations: None,
     };
     let (result, _, setup_error) = review_app::run_review(&request, &ReviewConfig::default(), None);
     assert!(matches!(result.status, ReviewStatus::Indeterminate));

@@ -176,13 +176,20 @@ fn main() {
             Ok(b) => b,
             Err(e) => emit_error("REQUEST_READ_FAILED", &e.to_string()),
         };
-        match cli_common::parse_strict_json(&bytes) {
+        match review_protocol::decode_request_json(&bytes) {
             Ok(r) => r,
-            Err(cli_common::ParseError::Syntax(_e)) => {
+            Err(e) => {
+                // A well-formed review.request/v2 document whose shape is wrong
+                // (a missing question, an unknown or forbidden key, a null) is a
+                // validation failure that names the problem.  Everything else,
+                // including every v1 decoding failure, keeps the original error.
+                if e.is_data() && review_protocol::declares_request_v2(&bytes) {
+                    emit_error(
+                        "REQUEST_VALIDATION_FAILED",
+                        &format!("invalid review.request/v2: {e}"),
+                    );
+                }
                 emit_error("REQUEST_PARSE_FAILED", "request is not valid JSON");
-            }
-            Err(cli_common::ParseError::DuplicateKey(key)) => {
-                emit_error("DUPLICATE_KEY", &format!("duplicate key: {}", key));
             }
         }
     } else {
@@ -211,6 +218,8 @@ fn main() {
             base_ref,
             head_ref,
             requirements: requirements_path,
+            context: None,
+            obligations: None,
         }
     };
 
