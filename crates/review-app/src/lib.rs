@@ -1114,27 +1114,38 @@ impl AgentApplication for ReviewApplication {
             };
         }
 
+        // Obligation assessments: malformed entries and, for a v2 request, the
+        // exact id set are checked together, so one rejection names every
+        // problem.  For v2, blank uses the request validator's definition, so
+        // any id that passed validation can be assessed verbatim; v1 keeps
+        // Rust's `trim`, as before v2 existed.
+        let blank = |text: &str| {
+            if state.obligations.is_some() {
+                review_protocol::is_blank(text)
+            } else {
+                text.trim().is_empty()
+            }
+        };
         let malformed: Vec<&str> = completion
             .obligation_assessments
             .iter()
             .filter(|a| {
-                a.obligation_id.trim().is_empty()
-                    || a.evidence.trim().is_empty()
+                blank(&a.obligation_id)
+                    || blank(&a.evidence)
                     || !["verified", "unresolved", "not_applicable"].contains(&a.disposition.as_str())
             })
             .map(|a| a.obligation_id.as_str())
             .collect();
+        let mut reason_codes: Vec<String> = Vec::new();
+        let mut missing_requirements: Vec<String> = Vec::new();
+        let mut feedback: Vec<String> = Vec::new();
         if !malformed.is_empty() {
-            return CompletionDecision::RejectedRemediable {
-                reason_codes: vec!["invalid_obligation_assessment".into()],
-                missing_requirements: vec!["Assess stable obligation IDs with concrete evidence".into()],
-                feedback_for_model: vec![InstructionBlock {
-                    content: format!(
-                        "Each obligation_assessments entry needs a non-empty obligation_id, a disposition of verified, unresolved or not_applicable, and non-empty concrete evidence. Fix the entries for these obligation ids: {}",
-                        id_list(malformed)
-                    ),
-                }],
-            };
+            reason_codes.push("invalid_obligation_assessment".into());
+            missing_requirements.push("Assess stable obligation IDs with concrete evidence".into());
+            feedback.push(format!(
+                "Each obligation_assessments entry needs a non-empty obligation_id, a disposition of verified, unresolved or not_applicable, and non-empty concrete evidence. Fix the entries for these obligation ids: {}",
+                id_list(malformed)
+            ));
         }
 
         // Gate 8: a v2 request's obligations are each answered exactly once.
@@ -1142,7 +1153,7 @@ impl AgentApplication for ReviewApplication {
             let (missing, unknown, repeated) =
                 obligation_id_problems(obligations, &completion.obligation_assessments);
             if !(missing.is_empty() && unknown.is_empty() && repeated.is_empty()) {
-                let mut reason_codes = vec!["obligation_assessments_incomplete".to_string()];
+                reason_codes.push("obligation_assessments_incomplete".into());
                 let mut problems = Vec::new();
                 for (ids, code, text) in [
                     (&missing, "obligation_ids_missing", "Obligations without an assessment"),
@@ -1154,18 +1165,20 @@ impl AgentApplication for ReviewApplication {
                         problems.push(format!("{text}: {}", id_list(ids.iter().copied())));
                     }
                 }
-                return CompletionDecision::RejectedRemediable {
-                    reason_codes,
-                    feedback_for_model: vec![InstructionBlock {
-                        content: format!(
-                            "obligation_assessments must contain exactly one entry per obligation, with obligation_id copied verbatim. {}. The obligation ids are: {}",
-                            problems.join(". "),
-                            id_list(obligations.iter().map(|o| o.id.as_str()))
-                        ),
-                    }],
-                    missing_requirements: problems,
-                };
+                feedback.push(format!(
+                    "obligation_assessments must contain exactly one entry per obligation, with obligation_id copied verbatim. {}. The obligation ids are: {}",
+                    problems.join(". "),
+                    id_list(obligations.iter().map(|o| o.id.as_str()))
+                ));
+                missing_requirements.extend(problems);
             }
+        }
+        if !reason_codes.is_empty() {
+            return CompletionDecision::RejectedRemediable {
+                reason_codes,
+                missing_requirements,
+                feedback_for_model: feedback.into_iter().map(|content| InstructionBlock { content }).collect(),
+            };
         }
         // All gates passed.
         *self.pending_completion.borrow_mut() = Some(completion.clone());
@@ -1551,6 +1564,87 @@ mod tests {
         // v1 requests keep their behaviour: assessments are not id-checked.
         assert!(matches!(assess(None, &["anything"]), CompletionDecision::Accepted));
         assert!(matches!(assess(None, &[]), CompletionDecision::Accepted));
+    }
+
+    #[test]
+    fn a_malformed_assessment_is_reported_with_the_id_problems() {
+        let app = ReviewApplication::new_with_sources(
+            agent_protocol::FixedClock::new("2025-01-01T00:00:00Z"),
+            agent_protocol::SequenceIdGenerator::new(["review"]),
+        );
+        let mut blank_evidence = assessment("A", "verified");
+        blank_evidence.evidence = " ".into();
+        let completion = ReviewCompletion {
+            findings: vec![],
+            obligation_assessments: vec![blank_evidence, assessment("X", "verified")],
+        };
+        let (codes, feedback, missing) =
+            rejection(app.validate_completion(&obligation_state(Some(&["A", "B"])), &completion));
+        assert_eq!(codes, [
+            "invalid_obligation_assessment", "obligation_assessments_incomplete",
+            "obligation_ids_missing", "obligation_ids_unknown",
+        ]);
+        assert!(feedback.contains(r#"Fix the entries for these obligation ids: ["A"]"#), "{feedback}");
+        assert!(feedback.contains(r#"Obligations without an assessment: ["B"]"#), "{feedback}");
+        assert!(feedback.contains(r#"not obligations of this review: ["X"]"#), "{feedback}");
+        assert_eq!(missing, [
+            "Assess stable obligation IDs with concrete evidence",
+            r#"Obligations without an assessment: ["B"]"#,
+            r#"Assessments naming ids that are not obligations of this review: ["X"]"#,
+        ]);
+
+        // A malformed entry together with a repeated id.
+        let mut bad_disposition = assessment("A", "maybe");
+        bad_disposition.evidence = "Checked in a.txt".into();
+        let completion = ReviewCompletion {
+            findings: vec![],
+            obligation_assessments: vec![bad_disposition, assessment("A", "verified"), assessment("B", "verified")],
+        };
+        let (codes, feedback, missing) =
+            rejection(app.validate_completion(&obligation_state(Some(&["A", "B"])), &completion));
+        assert_eq!(codes, [
+            "invalid_obligation_assessment", "obligation_assessments_incomplete", "obligation_ids_repeated",
+        ]);
+        assert!(feedback.contains(r#"Fix the entries for these obligation ids: ["A"]"#), "{feedback}");
+        assert!(feedback.contains(r#"Obligations assessed more than once: ["A"]"#), "{feedback}");
+        assert_eq!(missing, [
+            "Assess stable obligation IDs with concrete evidence",
+            r#"Obligations assessed more than once: ["A"]"#,
+        ]);
+    }
+
+    #[test]
+    fn an_obligation_id_that_passes_request_validation_can_be_assessed_verbatim() {
+        // U+0085 is not blank for the request validator (nor for the schema's
+        // `\S`), although Rust's `trim` strips it.
+        let request = v2_request(Some("Ticket"), &["\u{85}", "a"]);
+        assert_eq!(review_protocol::validate_request(&request), Ok(()));
+        assert!(matches!(assess(Some(&["\u{85}", "a"]), &["\u{85}", "a"]), CompletionDecision::Accepted));
+        // An id that validation would refuse is still malformed here.
+        let (codes, _, _) = rejection(assess(Some(&["a"]), &["a", " "]));
+        assert_eq!(codes[0], "invalid_obligation_assessment");
+    }
+
+    #[test]
+    fn v1_assessments_keep_their_blank_check() {
+        let app = ReviewApplication::new_with_sources(
+            agent_protocol::FixedClock::new("2025-01-01T00:00:00Z"),
+            agent_protocol::SequenceIdGenerator::new(["review"]),
+        );
+        let decide = |ids: Option<&[&str]>, evidence: &str| {
+            let mut entry = assessment("a", "verified");
+            entry.evidence = evidence.into();
+            let completion = ReviewCompletion { findings: vec![], obligation_assessments: vec![entry] };
+            app.validate_completion(&obligation_state(ids), &completion)
+        };
+        // v1: Rust's `trim`, unchanged: U+0085 is blank, U+FEFF is not.
+        let (codes, _, _) = rejection(decide(None, "\u{85}"));
+        assert_eq!(codes, ["invalid_obligation_assessment"]);
+        assert!(matches!(decide(None, "\u{FEFF}"), CompletionDecision::Accepted));
+        // v2: the request validator's set: U+FEFF is blank, U+0085 is not.
+        let (codes, _, _) = rejection(decide(Some(&["a"]), "\u{FEFF}"));
+        assert_eq!(codes, ["invalid_obligation_assessment"]);
+        assert!(matches!(decide(Some(&["a"]), "\u{85}"), CompletionDecision::Accepted));
     }
 
     #[test]

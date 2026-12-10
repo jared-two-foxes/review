@@ -168,7 +168,11 @@ impl<'de> serde::de::Visitor<'de> for StringField {
 /// Whether `text` has no character outside the ECMAScript whitespace set
 /// (`\s` in the request schemas' patterns), so the validator and the
 /// published `"\\S"` patterns accept exactly the same strings.
-fn is_blank(text: &str) -> bool {
+///
+/// Public so that consumers checking obligation ids against a validated
+/// request use the same definition of blank (Rust's `trim` also strips
+/// U+0085, which this set does not).
+pub fn is_blank(text: &str) -> bool {
     text.chars().all(|c| {
         matches!(
             c,
