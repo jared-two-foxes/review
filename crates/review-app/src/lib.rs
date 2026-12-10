@@ -380,6 +380,7 @@ pub fn run_review(
                 usage: UsageSummary::default(),
                 skills: vec![],
                 obligation_assessments: vec![],
+                unanswered_obligations: vec![],
             },
             vec![],
             Some(reason),
@@ -543,6 +544,7 @@ pub fn run_review_with_sources<C: Clock, I: IdGenerator>(
         usage: UsageSummary::default(),
         skills: vec![],
                 obligation_assessments: vec![],
+        unanswered_obligations: vec![],
     };
     serde_json::to_vec(&result).expect("review result is serializable")
 }
@@ -1257,6 +1259,7 @@ impl AgentApplication for ReviewApplication {
             skills: skill_outputs,
             obligation_assessments: if accepted { pending.as_ref()
                 .map(|c| c.obligation_assessments.clone()).unwrap_or_default() } else { vec![] },
+            unanswered_obligations: vec![],
         }
     }
 }
@@ -1305,7 +1308,7 @@ mod tests {
         );
         let request = ReviewRequest { schema: "review.request/v1".into(),
             repository_path: ".".into(), base_ref: "HEAD~1".into(),
-            head_ref: "HEAD".into(), requirements: None };
+            head_ref: "HEAD".into(), requirements: None, context: None, obligations: None };
         let state = app.initialize(&request).unwrap().initial_state;
         (app, state)
     }
@@ -1322,6 +1325,8 @@ mod tests {
             base_ref: "HEAD".into(),
             head_ref: head.into(),
             requirements: None,
+            context: None,
+            obligations: None,
         }
     }
 
@@ -1728,6 +1733,8 @@ mod tests {
             base_ref: "HEAD~1".into(),
             head_ref: "HEAD".into(),
             requirements: None,
+            context: None,
+            obligations: None,
         };
         let initial = app.initialize(&request).unwrap().initial_state;
         let event = LedgerEvent {
@@ -1752,6 +1759,8 @@ mod tests {
             base_ref: "HEAD~1".into(),
             head_ref: "HEAD".into(),
             requirements: None,
+            context: None,
+            obligations: None,
         };
         let initial = app.initialize(&request).unwrap().initial_state;
         let event = LedgerEvent {
@@ -1778,6 +1787,8 @@ mod tests {
             base_ref: "HEAD~1".into(),
             head_ref: "HEAD".into(),
             requirements: None,
+            context: None,
+            obligations: None,
         };
         let initial = app.initialize(&request).unwrap().initial_state;
         let read_diff = LedgerEvent {
@@ -1813,6 +1824,8 @@ mod tests {
             base_ref: "HEAD~1".into(),
             head_ref: "HEAD".into(),
             requirements: None,
+            context: None,
+            obligations: None,
         };
         let initial = app.initialize(&request).unwrap().initial_state;
         let failed_read = LedgerEvent {
@@ -1845,6 +1858,8 @@ mod tests {
             base_ref: "HEAD~1".into(),
             head_ref: "HEAD".into(),
             requirements: None,
+            context: None,
+            obligations: None,
         };
         let initial = app.initialize(&request).unwrap().initial_state;
         let event = LedgerEvent {
