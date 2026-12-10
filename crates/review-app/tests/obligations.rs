@@ -165,6 +165,45 @@ fn a_v2_checkpoint_resumes_only_with_the_same_obligations_and_context() {
 }
 
 
+#[test]
+fn a_resume_identity_replaces_the_context_but_never_the_obligations() {
+    let dir = fixture();
+    let artifacts = tempfile::tempdir().unwrap();
+    let checkpoint = artifacts.path().join("review.cp");
+    let original = request(dir.path(), "review.request/v2", Some(CONTEXT), Some(two_obligations()));
+    let config = ReviewConfig {
+        max_turns: 1,
+        checkpoint_path: Some(checkpoint.clone()),
+        resume_identity: Some("criteria-v1".into()),
+        ..Default::default()
+    };
+    let (result, _, _) = run(&original, inspect(), config);
+    assert!(matches!(result.status, ReviewStatus::Indeterminate));
+    assert!(checkpoint.exists());
+
+    let resume = |identity: &str| ReviewConfig {
+        checkpoint_path: Some(checkpoint.clone()),
+        resume: true,
+        resume_identity: Some(identity.into()),
+        ..Default::default()
+    };
+    // The same identity resumes even though the context changed (per-attempt material).
+    let mut other_context = original.clone();
+    other_context.context = Some("Ticket SA-1: rename the greeting.\nEvidence gathered on attempt 2.".into());
+    review_app::preflight_resume(&other_context, &resume("criteria-v1")).unwrap();
+
+    // The obligations stay bound: changing them is refused, naming only `obligations`.
+    let mut fewer = original.clone();
+    fewer.obligations = Some(vec![obligation("requirement:SA-1.a", "Is the greeting renamed?")]);
+    let error = review_app::preflight_resume(&fewer, &resume("criteria-v1")).unwrap_err();
+    assert!(error.contains("differs in: obligations"), "{error}");
+    assert!(!error.contains("resume_identity") && !error.contains("context"), "{error}");
+
+    // A different identity is refused, naming `resume_identity`.
+    let error = review_app::preflight_resume(&original, &resume("criteria-v2")).unwrap_err();
+    assert!(error.contains("differs in: resume_identity"), "{error}");
+}
+
 fn ids(result: &ReviewResult) -> Vec<&str> {
     result.obligation_assessments.iter().map(|a| a.obligation_id.as_str()).collect()
 }
