@@ -46,6 +46,10 @@ fn main() {
         }
 
         match args[i].as_str() {
+            "--version" | "-V" if !parsed_run_subcommand => {
+                print!("{}", implement_cli_command().render_version());
+                return;
+            }
             "run" => {
                 parsed_run_subcommand = true;
             }
@@ -334,6 +338,7 @@ fn print_requested_help(target: HelpTarget) -> ! {
 
 fn implement_cli_command() -> Command {
     Command::new("implement-cli")
+        .version(env!("CARGO_PKG_VERSION"))
         .about("Run implementation requests against a repository")
         .subcommand(
             Command::new("run")

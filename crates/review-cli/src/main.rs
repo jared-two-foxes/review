@@ -49,6 +49,10 @@ fn main() {
         }
 
         match args[i].as_str() {
+            "--version" | "-V" if !parsed_run_subcommand => {
+                print!("{}", review_cli_command().render_version());
+                return;
+            }
             "run" => {
                 parsed_run_subcommand = true;
             }
@@ -329,6 +333,7 @@ fn print_requested_help(target: HelpTarget) -> ! {
 
 fn review_cli_command() -> Command {
     Command::new("review-cli")
+        .version(env!("CARGO_PKG_VERSION"))
         .about("Run review requests against a repository diff")
         .subcommand(
             Command::new("run")
