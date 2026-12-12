@@ -80,6 +80,21 @@ fn demo_args_produce_schema_valid_indeterminate_result() {
 }
 
 #[test]
+fn version_flags_print_the_package_version() {
+    let expected = concat!("review-cli ", env!("CARGO_PKG_VERSION"), "\n");
+    for flag in ["--version", "-V"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_review-cli"))
+            .arg(flag)
+            .output()
+            .expect("review CLI should be executable");
+
+        assert_eq!(output.status.code(), Some(0), "{flag}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{flag}");
+        assert!(output.stderr.is_empty(), "{flag} should not write to stderr");
+    }
+}
+
+#[test]
 fn root_help_lists_run_subcommand() {
     let output = Command::new(env!("CARGO_BIN_EXE_review-cli"))
         .arg("--help")
@@ -93,6 +108,7 @@ fn root_help_lists_run_subcommand() {
     assert!(stdout.contains("review-cli"));
     assert!(stdout.contains("run"));
     assert!(stdout.contains("Run review requests against a repository diff"));
+    assert!(stdout.contains("--version"));
 }
 
 #[test]
