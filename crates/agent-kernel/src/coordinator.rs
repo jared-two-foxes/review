@@ -99,6 +99,7 @@ where
 
         let mut latest_tool_call_ids: HashMap<(String, String), String> = HashMap::new();
         let mut repeat_counts: HashMap<(String, String), u32> = HashMap::new();
+        let mut unmet_feedback: Option<String> = None;
 
         // -- Budget counters (cumulative across resumed attempts) --
         let mut turn = 0u32;
@@ -332,6 +333,9 @@ where
                 });
             }
 
+            // Added after the turn's tool results, never between them.
+            let mut reminder: Option<String> = None;
+
             // Dispatch each action sequentially
             for action in response.actions {
                 match action {
@@ -447,7 +451,18 @@ where
                             let count = repeat_counts.entry(call_key.clone()).or_insert(0);
                             *count += 1;
                             if *count >= self.limits.max_repeated_actions {
-                                stalled_after = Some(*count);
+                                // A refused completion buys one reminder of
+                                // what is still missing before the stall.
+                                match unmet_feedback.take() {
+                                    Some(feedback) => {
+                                        *count -= 1;
+                                        reminder = Some(format!(
+                                            "You already have the result of this \"{}\" call. Do not repeat it: your last completion was rejected, so address this and complete. Feedback: {}",
+                                            tool, feedback
+                                        ));
+                                    }
+                                    None => stalled_after = Some(*count),
+                                }
                             }
                         }
 
@@ -545,6 +560,13 @@ where
                             CompletionDecision::RejectedRemediable {
                                 feedback_for_model, ..
                             } => {
+                                unmet_feedback = Some(
+                                    feedback_for_model
+                                        .iter()
+                                        .map(|block| block.content.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n"),
+                                );
                                 for block in &feedback_for_model {
                                     history.push(ConversationMessage::User {
                                         content: format!(
@@ -590,6 +612,10 @@ where
                         self.append_event(&session_id, turn, &action_id, "kernel.action_rejected");
                     }
                 }
+            }
+
+            if let Some(content) = reminder {
+                history.push(ConversationMessage::User { content });
             }
 
             // End of turn: persist progress so a crash or kill can be resumed.

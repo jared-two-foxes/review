@@ -923,3 +923,53 @@ fn caller_deadline_exhaustion_is_resource_failure_not_provider_outage() {
     assert!(events.iter().any(|e| e.event_type == "kernel.session_budget_exhausted"));
     assert!(!events.iter().any(|e| e.event_type == "kernel.model_failed"));
 }
+
+fn echo_turn(id: &str) -> CanonicalModelResponse {
+    CanonicalModelResponse {
+        actions: vec![ModelAction::ToolCall {
+            action_id: id.into(),
+            tool: "echo".into(),
+            arguments: json!({}),
+        }],
+        usage: None,
+        reasoning: None,
+    }
+}
+
+/// A completion refused for having made no tool calls.
+fn early_completion() -> CanonicalModelResponse {
+    CanonicalModelResponse {
+        actions: vec![ModelAction::CompletionRequest {
+            action_id: "done".into(),
+            payload: json!({}),
+        }],
+        usage: None,
+        reasoning: None,
+    }
+}
+
+#[test]
+fn a_refused_completion_buys_one_reminder_before_a_stall() {
+    for (extra_repeats, stalls) in [(0, false), (1, true)] {
+        let mut responses = vec![early_completion()];
+        responses.extend(["a", "b", "c", "d"].map(echo_turn));
+        responses.extend((0..extra_repeats).map(|_| echo_turn("again")));
+        responses.push(early_completion());
+        let captured = Rc::new(RefCell::new(Vec::new()));
+        let coordinator = build_coordinator(RecordingProvider {
+            responses,
+            index: 0,
+            captured_contexts: captured.clone(),
+        });
+        let (_result, events) = coordinator.run_full(EchoRequest, None);
+
+        let has = |kind: &str| events.iter().any(|event| event.event_type == kind);
+        assert_eq!(has("kernel.session_stalled"), stalls);
+        assert_eq!(has("kernel.completion_accepted"), !stalls);
+        // The fourth identical call reminds instead of stopping the session.
+        assert!(captured.borrow()[5]
+            .last()
+            .unwrap()
+            .starts_with("You already have the result"));
+    }
+}
