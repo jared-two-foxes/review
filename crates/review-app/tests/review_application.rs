@@ -659,6 +659,7 @@ fn requirements_orientation_is_framed_as_data_for_analysis() {
             resume: false,
             resume_from: None,
             resume_identity: None,
+            prefetch_diffs: vec![],
         },
         provider,
         None,

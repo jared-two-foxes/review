@@ -39,6 +39,7 @@ fn main() {
     let mut checkpoint_path: Option<String> = None;
     let mut resume = false;
     let mut resume_from: Option<String> = None;
+    let mut prefetch_diffs = Vec::new();
     let mut resume_identity: Option<String> = None;
 
     let mut parsed_run_subcommand = false;
@@ -153,6 +154,12 @@ fn main() {
                 resume_from = Some(flag_value(&args, i, "--resume-from"));
                 i += 1;
             }
+            "--prefetch-diffs" => {
+                let raw = flag_value(&args, i, "--prefetch-diffs");
+                prefetch_diffs = serde_json::from_str::<Vec<String>>(&raw)
+                    .unwrap_or_else(|_| emit_error("INVALID_ARGUMENTS", "expected JSON array of paths"));
+                i += 1;
+            }
             "--resume-identity" => {
                 resume_identity = Some(flag_value(&args, i, "--resume-identity"));
                 i += 1;
@@ -257,6 +264,7 @@ fn main() {
         resume,
         resume_from: resume_from.map(std::path::PathBuf::from),
         resume_identity,
+        prefetch_diffs,
     };
     if resume && config.checkpoint_path.is_none() {
         emit_error("INVALID_ARGUMENTS", "--resume requires --checkpoint");
@@ -457,6 +465,12 @@ fn review_cli_command() -> Command {
                         .long("resume-from")
                         .value_name("PATH")
                         .help("Continue from the checkpoint at PATH (e.g. a previous run's) while saving to --checkpoint"),
+                )
+                .arg(
+                    Arg::new("prefetch-diffs")
+                        .long("prefetch-diffs")
+                        .value_name("JSON")
+                        .help("Supply small current patches for up to eight changed paths as a JSON array"),
                 )
                 .arg(
                     Arg::new("resume-identity")
