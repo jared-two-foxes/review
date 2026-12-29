@@ -59,6 +59,11 @@ pub trait AgentApplication {
     ) -> Result<ApplicationInitialization<Self::State>, Self::Error>;
     fn build_system_instructions(&self, state: &Self::State) -> Vec<InstructionBlock>;
     fn build_context(&self, state: &Self::State) -> Vec<ContextBlock>;
+    /// Optional volatile context, sent after history and rebuilt on resume.
+    /// It never mutates the stable prompt or accumulates in checkpoints.
+    fn turn_context(&self, _state: &Self::State) -> Option<String> {
+        None
+    }
     fn reduce_event(&self, state: &Self::State, event: &LedgerEvent) -> Self::State;
     fn parse_completion(&self, payload: &Value) -> Result<Self::Completion, Self::Error>;
     fn validate_completion(

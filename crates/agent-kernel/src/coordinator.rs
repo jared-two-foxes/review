@@ -221,11 +221,15 @@ where
             // until next Assistant message.
             compact_history(&mut history);
 
+            let mut turn_history = history.clone();
+            if let Some(content) = self.app.turn_context(&state) {
+                turn_history.push(ConversationMessage::User { content });
+            }
             let model_request = CanonicalModelRequest {
                 instructions,
                 context,
                 tools: tool_descriptions.clone(),
-                history: history.clone(),
+                history: turn_history,
             };
 
             self.append_event(&session_id, turn, "", "kernel.model_started");

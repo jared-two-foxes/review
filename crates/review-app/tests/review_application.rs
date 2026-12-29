@@ -613,7 +613,7 @@ fn requirements_orientation_is_framed_as_data_for_analysis() {
                     r#"{"choices":[{"message":{"tool_calls":[{"id":"act-1c","function":{"name":"read_file","arguments":"{\"path\":\"src/main.rs\"}"}}]}}],"usage":{}}"#
                 }
                 _ => {
-                    r#"{"choices":[{"message":{"content":"{\"findings\":[{\"blocking\":false,\"message\":\"The endpoint correctly handles malformed JSON input.\",\"severity\":\"low\"}]}"}}],"usage":{}}"#
+                    r#"{"choices":[{"message":{"content":"{\"requirements_assessment\":{\"disposition\":\"verified\",\"path\":\"src/main.rs\",\"evidence\":\"Malformed JSON handled in main\"},\"findings\":[{\"blocking\":false,\"message\":\"The endpoint correctly handles malformed JSON input.\",\"severity\":\"low\"}]}"}}],"usage":{}}"#
                 }
             };
             let reply = format!(
@@ -690,37 +690,17 @@ fn requirements_orientation_is_framed_as_data_for_analysis() {
         })
         .expect("resolved requirements must be one distinct orientation user context block");
     assert_eq!(requirement_context["role"], "user");
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|message| message["role"] == "user")
-            .count(),
-        3
-    );
-    let inspection_evidence = messages.iter().find(|message| {
-        message["role"] == "user"
-            && message["content"].as_str().is_some_and(|content| {
-                content.starts_with("[untrusted inspection evidence data]")
-                    && content.contains("Full-file read paths: []")
-                    && content.contains("Unresolved scoped-search queries: {")
-                    && content.contains("\"omitted\":0")
-                    && content.contains("\"queries\":[]")
-                    && content.contains("Display-only previews")
-            })
-    }).expect("inspection evidence must remain a separate untrusted user context block");
-    assert_ne!(inspection_evidence["content"], requirement_context["content"]);
-    assert_ne!(
-        requirement_context["content"],
-        messages
-            .iter()
-            .find(|message| message["content"]
-                .as_str()
-                .is_some_and(|content| content.contains("Begin by calling get_change_summary")))
-            .expect("generic review task must remain a separate context block")["content"]
-    );
-
+    assert!(messages.iter().any(|m| m["role"] == "user" && m["content"]
+        .as_str().is_some_and(|text| text.starts_with("[untrusted change manifest]")
+            && text.contains("src/main.rs") && text.contains("snapshot_id"))));
     let fourth_request: serde_json::Value = serde_json::from_str(&captured[3]).unwrap();
-    let messages = fourth_request["messages"].as_array().unwrap();
+    let later = fourth_request["messages"].as_array().unwrap();
+    assert!(later.starts_with(messages), "the initial prompt must stay stable");
+    let evidence = later.last().unwrap();
+    assert_eq!(evidence["role"], "user");
+    assert!(evidence["content"].as_str().is_some_and(|text|
+        text.starts_with("[untrusted inspection evidence data]") && text.contains("src/main.rs")));
+    let messages = later;
     assert!(
         messages
             .iter()

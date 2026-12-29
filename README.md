@@ -57,6 +57,28 @@ The review flow is built around bounded, read-only inspection tools such as:
 
 The runtime includes explicit safety constraints, including denied sensitive paths, bounded output sizes, and completeness signals for truncated results.
 
+### Review preparation and clean verdicts
+
+Before the first model turn the review engine enumerates changes and resolves review skills.
+The untrusted manifest carries the snapshot, file count, paths, statuses and available content
+identifiers. The 16 KiB preview drops identifiers first, then directs the reviewer to
+`get_changed_files` if the list still does not fit. Coverage uses the complete inventory.
+A manifest alone never counts as reading any changed path. The discovery tools remain available.
+Changing inspection evidence follows conversation history as a bounded, temporary update.
+It is reconstructed from application state on resume.
+
+A clean completion can return `"findings": []`. For nonempty obligation lists, supply the
+existing exact set of obligation assessments. With requirements or context but no obligations,
+the model must supply a `requirements_assessment` object in its completion, for example
+
+```json
+{"findings":[],"requirements_assessment":{"disposition":"verified","path":"src/main.rs","evidence":"The parser rejects empty names at line 42."}}
+```
+
+Use `verified`, `not_applicable`, or `unresolved` with concrete evidence. The path must be
+an inspected changed file unless the diff is empty. Unresolved free-text requirements require a
+blocking finding. This is a model completion field only. CLI request and result schemas are unchanged.
+
 ### Resuming a stopped review
 
 A review that stops early (tool-call, turn, budget or stall limit, Ctrl-C, or a crash) can continue from where it stopped instead of starting over:

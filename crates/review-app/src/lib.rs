@@ -1,12 +1,3 @@
-// Application scaffolding for the end-to-end test.
-
-// Keep base and general-skill range guidance byte-for-byte consistent.
-macro_rules! range_aware_review_instruction {
-    ($base:literal) => {
-        concat!($base, " Prefer bounded read_file context around diff or search locations. offset is a 1-based starting line and limit counts file lines, not matches. Use search_text path when the file is known; omit path for repository discovery. If a read is byte-truncated, request a smaller line range rather than repeating the same full-file read; never advance by the requested limit when fewer lines were returned. Expand scope when needed. completeness describes only the requested scope: a partial read is not a full-file inspection, and a scoped search cannot establish repository-wide absence. Use complete unbounded same-query searches to support absence claims, while respecting existing ignore and security visibility.")
-    };
-}
-
 pub mod skills;
 
 use agent_kernel::application::{
@@ -67,7 +58,11 @@ fn full_file_path_preview(paths: &[(String, String)]) -> (String, usize) {
     (json!(shown).to_string(), omitted)
 }
 
-const REVIEW_BASE_INSTRUCTION: &str = range_aware_review_instruction!("Review the code change in this repository. Before each tool call, briefly state what you are checking and why. Begin by calling get_change_summary to inspect the change and get_changed_files to enumerate every changed file, then call read_diff, read_file, list_directory, get_project_guidance, or search_text as needed. Use get_project_guidance on relevant paths to discover README/AGENTS guidance before deeper exploration. When you have enough information, issue a completion with your findings as a JSON object of the form {\"findings\":[{\"blocking\": <bool>, \"message\": \"<string>\", \"path\": <optional or null>, \"line\": <optional or null>, \"severity\": \"<high|medium|low>\", \"recommendation\": <optional or null>}]}. Include the required severity field on every finding, include path, line, and recommendation when applicable, and include every actionable issue you found. When requirements list persisted obligations, also return obligation_assessments: [{obligation_id, disposition: verified|unresolved|not_applicable, evidence}]. Assess each supplied stable ID against inspected source and checks; never infer resolution from an author claim. Do not return an empty findings array; identify the most relevant concrete observation from the inspected change.");
+const REQUIREMENTS_RULE: &str = concat!(
+    "Include requirements_assessment as an object with disposition (verified, unresolved or not_applicable), ",
+    "concrete evidence and path of an inspected changed file (omit path only for an empty change). ",
+    "Report unresolved requirements as blocking findings."
+);
 
 pub struct ReviewConfig {
     pub model: String,
@@ -450,11 +445,9 @@ pub fn run_review_with_provider<P: ModelProvider>(
         base.clone(),
         head.clone(),
     ));
-    catalog.register(GetChangedFilesTool::new(
-        open_repo(path)?,
-        base.clone(),
-        head.clone(),
-    ));
+    let inventory = GetChangedFilesTool::new(open_repo(path)?, base.clone(), head.clone());
+    let manifest = ChangeManifest::prepare(&inventory)?;
+    catalog.register(inventory);
     catalog.register(ReadDiffTool::new(
         open_repo(path)?,
         base.clone(),
@@ -495,9 +488,10 @@ pub fn run_review_with_provider<P: ModelProvider>(
     } else {
         None
     };
-    let app = ReviewApplication::new_with_sources(SystemClock::new(), RandomIdGenerator::new())
+    let mut app = ReviewApplication::new_with_sources(SystemClock::new(), RandomIdGenerator::new())
         .with_requirements(requirements)
         .with_project_guidance(project_guidance);
+    app.manifest = Some(manifest);
     let limits = Limits {
         max_turns: config.max_turns,
         max_tool_calls: config.max_tool_calls,
@@ -602,7 +596,16 @@ pub struct ReviewState {
 }
 
 #[derive(Debug, Deserialize, Clone)]
+pub struct RequirementsAssessment {
+    pub disposition: String,
+    pub evidence: String,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
 pub struct ReviewCompletion {
+    #[serde(default)]
+    pub requirements_assessment: Option<RequirementsAssessment>,
     pub findings: Vec<Finding>,
     #[serde(default)]
     pub obligation_assessments: Vec<review_protocol::ObligationAssessment>,
@@ -623,7 +626,49 @@ pub struct Finding {
 #[derive(Debug)]
 pub struct ReviewError(String);
 
+struct ChangeManifest {
+    paths: Vec<String>,
+    prompt: String,
+}
+
+impl ChangeManifest {
+    fn prepare(inventory: &GetChangedFilesTool) -> Result<Self, String> {
+        let result = inventory.execute(&json!({}));
+        if !matches!(result.status, ToolStatus::Succeeded) {
+            return Err("could not enumerate changed files for review".into());
+        }
+        Self::from_inventory(result.value)
+    }
+
+    fn from_inventory(mut data: Value) -> Result<Self, String> {
+        let files = data["files"].as_array_mut().ok_or("missing file inventory")?;
+        let paths = files.iter()
+            .map(|f| f["path"].as_str().map(str::to_owned).ok_or("missing changed path"))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Bound the model-facing preview, never the inventory used by coverage gates.
+        const MAX_BYTES: usize = 16_384;
+        data["changed_file_count"] = json!(paths.len());
+        let render = |value: &Value| format!("[untrusted change manifest] {value}");
+        let mut prompt = render(&data);
+        if prompt.len() > MAX_BYTES {
+            for file in data["files"].as_array_mut().ok_or("missing file inventory")? {
+                if let Some(entry) = file.as_object_mut() {
+                    entry.remove("content_id");
+                }
+            }
+            prompt = render(&data);
+        }
+        if prompt.len() > MAX_BYTES {
+            data["files"] = Value::Null;
+            data["inventory_incomplete"] = json!(true);
+            prompt = render(&data);
+        }
+        Ok(Self { paths, prompt })
+    }
+}
+
 pub struct ReviewApplication {
+    manifest: Option<ChangeManifest>,
     pending_completion: RefCell<Option<ReviewCompletion>>,
     completion_accepted: RefCell<bool>,
     clock: RefCell<Box<dyn Clock>>,
@@ -639,6 +684,7 @@ impl ReviewApplication {
         id_gen: I,
     ) -> Self {
         ReviewApplication {
+            manifest: None,
             pending_completion: RefCell::new(None),
             completion_accepted: RefCell::new(false),
             clock: RefCell::new(Box::new(clock)),
@@ -719,28 +765,22 @@ impl ReviewApplication {
             });
         }
 
-        // Base review instruction -> Required
-        // This is a context block (user message), not a system instruction,
-        // to preserve the existing message structure where skills are system
-        // messages and the review orientation is a user message.
-        blocks.push(PriorityBlock {
-            content: REVIEW_BASE_INSTRUCTION.to_string(),
-            priority: ContextPriority::Required,
-            is_instruction: false,
-            estimated_tokens: estimate_tokens(REVIEW_BASE_INSTRUCTION),
-        });
-
-        let (full_paths, omitted_paths) = full_file_path_preview(&state.full_file_read_paths);
-        let evidence = format!(
-            "[untrusted inspection evidence data] Full-file read paths: {}. Other path exploration does not imply a full-file read. Unresolved scoped-search queries: {}. Display-only previews; recover exact literals from original tool arguments/history, never search a truncated preview. Omitted full-file paths: {}; recover omitted paths from original tool history.",
-            full_paths, scoped_query_preview(&state.scoped_search_queries), omitted_paths
-        );
-        blocks.push(PriorityBlock {
-            estimated_tokens: estimate_tokens(&evidence),
-            content: evidence,
-            priority: ContextPriority::Required,
-            is_instruction: false,
-        });
+        if state.requirements.is_some() && state.obligations.as_deref().unwrap_or_default().is_empty() {
+            blocks.push(PriorityBlock {
+                content: REQUIREMENTS_RULE.into(),
+                priority: ContextPriority::Required,
+                is_instruction: true,
+                estimated_tokens: estimate_tokens(REQUIREMENTS_RULE),
+            });
+        }
+        if let Some(manifest) = &self.manifest {
+            blocks.push(PriorityBlock {
+                content: manifest.prompt.clone(),
+                priority: ContextPriority::Required,
+                is_instruction: false,
+                estimated_tokens: estimate_tokens(&manifest.prompt),
+            });
+        }
 
         // First pass: pre-seed total_tokens with the size of all Required blocks.
         // Required blocks are always included regardless of budget so their
@@ -857,7 +897,7 @@ impl AgentApplication for ReviewApplication {
     ) -> Result<ApplicationInitialization<Self::State>, Self::Error> {
         Ok(ApplicationInitialization {
             initial_state: ReviewState {
-                inspected: false,
+                inspected: self.manifest.is_some(),
                 findings: vec![],
                 requirements: self.requirements.clone().or_else(|| {
                     if request.is_v2() {
@@ -866,7 +906,7 @@ impl AgentApplication for ReviewApplication {
                         request.requirements.clone()
                     }
                 }),
-                changed_files: vec![],
+                changed_files: self.manifest.as_ref().map(|m| m.paths.clone()).unwrap_or_default(),
                 inspected_paths: vec![],
                 has_truncated_search: false,
                 full_file_read_paths: vec![],
@@ -905,6 +945,18 @@ impl AgentApplication for ReviewApplication {
             let (_, context, _) = self.build_budgeted_context(state);
             context
         }
+    }
+
+    fn turn_context(&self, state: &Self::State) -> Option<String> {
+        if state.full_file_read_paths.is_empty() && state.scoped_search_queries.is_empty() {
+            return None;
+        }
+        let (full_paths, omitted_paths) = full_file_path_preview(&state.full_file_read_paths);
+        let evidence = format!(
+            "[untrusted inspection evidence data] Full-file read paths: {}. Other path exploration does not imply a full-file read. Unresolved scoped-search queries: {}. Display-only previews; recover exact literals from original tool arguments/history, never search a truncated preview. Omitted full-file paths: {}; recover omitted paths from original tool history.",
+            full_paths, scoped_query_preview(&state.scoped_search_queries), omitted_paths
+        );
+        Some(evidence)
     }
 
     fn validate_request(&self, request: &Self::Request) -> Result<(), Self::Error> {
@@ -971,32 +1023,24 @@ impl AgentApplication for ReviewApplication {
             }
         }
 
-        // gate 3: if requirements were provided, the model must reference them.
-        if let Some(reqs) = &state.requirements {
-            let req_words: Vec<&str> = reqs.split_whitespace().filter(|w| w.len() > 5).collect();
-            let findings_text: String = completion
-                .findings
-                .iter()
-                .map(|f| {
-                    format!(
-                        "{} {}",
-                        f.message,
-                        f.recommendation.as_deref().unwrap_or("")
-                    )
-                })
-                .collect();
-            let reference_requirements = req_words
-                .iter()
-                .any(|word| findings_text.to_lowercase().contains(&word.to_lowercase()));
-            if !reference_requirements {
+        // Explicit obligations have their own exact-set and evidence checks below.
+        if state.requirements.is_some() && state.obligations.as_deref().unwrap_or_default().is_empty() {
+            let assessed = completion.requirements_assessment.as_ref().is_some_and(|a| {
+                let supported = match &a.path {
+                    Some(path) => state.changed_files.contains(path) && state.inspected_paths.contains(path),
+                    None => state.changed_files.is_empty(),
+                };
+                supported && !a.evidence.trim().is_empty() && match a.disposition.as_str() {
+                    "verified" | "not_applicable" => true,
+                    "unresolved" => completion.findings.iter().any(|f| f.blocking),
+                    _ => false,
+                }
+            });
+            if !assessed {
                 return CompletionDecision::RejectedRemediable {
-                    reason_codes: vec!["requirements_not_accessed".into()],
-                    missing_requirements: vec![
-                        "The provided requirements have not been assessed".into()
-                    ],
-                    feedback_for_model: vec![InstructionBlock {
-                        content: "Your findings must reference the provided requirements. Include specific references to the requirements in your findings.".into(),
-                    }],
+                    reason_codes: vec!["requirements_not_assessed".into()],
+                    missing_requirements: vec![REQUIREMENTS_RULE.into()],
+                    feedback_for_model: vec![InstructionBlock { content: REQUIREMENTS_RULE.into() }],
                 };
             }
         }
@@ -1060,17 +1104,13 @@ impl AgentApplication for ReviewApplication {
                 "not present",
                 "no match",
             ];
-            let absence_findings: Vec<String> = completion
-                .findings
-                .iter()
-                .filter(|f| {
-                    let message = f.message.to_lowercase();
-                    absence_phrases
-                        .iter()
-                        .any(|phrase| message.contains(phrase))
-                })
-                .map(|f| f.message.clone())
-                .collect();
+            let claims = completion.findings.iter().map(|f| &f.message)
+                .chain(completion.requirements_assessment.iter().map(|a| &a.evidence))
+                .chain(completion.obligation_assessments.iter().map(|a| &a.evidence));
+            let absence_findings: Vec<_> = claims.filter(|claim| {
+                let message = claim.to_lowercase();
+                absence_phrases.iter().any(|phrase| message.contains(phrase))
+            }).cloned().collect();
             if !absence_findings.is_empty() {
                 return CompletionDecision::RejectedRemediable {
                     reason_codes: vec![if state.has_truncated_search {
@@ -1079,7 +1119,7 @@ impl AgentApplication for ReviewApplication {
                         "negative_evidence_from_scoped_search"
                     }.into()],
                     missing_requirements: vec![format!(
-                        "The following findings claim absence but search evidence is incomplete or scope-limited: {}",
+                        "The following statements claim absence but search evidence is incomplete or scope-limited: {}",
                         absence_findings.join(", ")
                     )],
                     feedback_for_model: vec![InstructionBlock {
@@ -1453,6 +1493,25 @@ impl Tool for ReadChangeTool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn manifest_bounds_only_the_preview_and_rejects_missing_paths() {
+        let inventory = |n: usize| json!({
+            "snapshot_id": "snap",
+            "files": (0..n).map(|i| json!({
+                "path": format!("src/file-{i}.rs"), "status": "modified", "content_id": "x".repeat(100)
+            })).collect::<Vec<_>>()
+        });
+        let compact = ChangeManifest::from_inventory(inventory(150)).unwrap();
+        assert!(compact.prompt.contains("src/file-149.rs"));
+        assert!(!compact.prompt.contains("content_id"));
+        let large = ChangeManifest::from_inventory(inventory(1000)).unwrap();
+        assert!(large.prompt.len() <= 16_384);
+        assert!(large.prompt.contains("inventory_incomplete"));
+        assert_eq!(large.paths.len(), 1000);
+        assert_eq!(large.paths[999], "src/file-999.rs");
+        assert!(ChangeManifest::from_inventory(json!({"files":[{}]})).is_err());
+    }
+
     fn scope_fixture() -> (ReviewApplication, ReviewState) {
         let app = ReviewApplication::new_with_sources(
             agent_protocol::FixedClock::new("2025-01-01T00:00:00Z"),
@@ -1508,6 +1567,7 @@ mod tests {
             agent_protocol::SequenceIdGenerator::new(["review"]),
         );
         let completion = ReviewCompletion {
+            requirements_assessment: None,
             findings: vec![],
             obligation_assessments: assessed.iter().map(|id| assessment(id, "verified")).collect(),
         };
@@ -1575,6 +1635,7 @@ mod tests {
         let mut blank_evidence = assessment("A", "verified");
         blank_evidence.evidence = " ".into();
         let completion = ReviewCompletion {
+            requirements_assessment: None,
             findings: vec![],
             obligation_assessments: vec![blank_evidence, assessment("X", "verified")],
         };
@@ -1597,6 +1658,7 @@ mod tests {
         let mut bad_disposition = assessment("A", "maybe");
         bad_disposition.evidence = "Checked in a.txt".into();
         let completion = ReviewCompletion {
+            requirements_assessment: None,
             findings: vec![],
             obligation_assessments: vec![bad_disposition, assessment("A", "verified"), assessment("B", "verified")],
         };
@@ -1634,7 +1696,11 @@ mod tests {
         let decide = |ids: Option<&[&str]>, evidence: &str| {
             let mut entry = assessment("a", "verified");
             entry.evidence = evidence.into();
-            let completion = ReviewCompletion { findings: vec![], obligation_assessments: vec![entry] };
+            let completion = ReviewCompletion {
+                    requirements_assessment: None,
+                findings: vec![],
+                obligation_assessments: vec![entry],
+            };
             app.validate_completion(&obligation_state(ids), &completion)
         };
         // v1: Rust's `trim`, unchanged: U+0085 is blank, U+FEFF is not.
@@ -1654,6 +1720,7 @@ mod tests {
             agent_protocol::SequenceIdGenerator::new(["review"]),
         );
         let completion = ReviewCompletion {
+            requirements_assessment: None,
             findings: vec![],
             obligation_assessments: vec![assessment("a", "maybe")],
         };
@@ -1670,6 +1737,7 @@ mod tests {
         let state = obligation_state(ids);
         if accept {
             let completion = ReviewCompletion {
+                requirements_assessment: None,
                 findings: vec![],
                 obligation_assessments: ids.unwrap_or(&[]).iter().map(|id| assessment(id, "unresolved")).collect(),
             };
@@ -2112,8 +2180,7 @@ mod tests {
         let mut state = initial;
         state.inspected = true;
         state.scoped_search_queries = queries.clone();
-        let (_, context, _) = app.build_budgeted_context(&state);
-        let evidence = &context.last().unwrap().content;
+        let evidence = app.turn_context(&state).unwrap();
         assert!(evidence.len() < 7_000);
         assert!(evidence.contains(&preview));
         let completion = app.parse_completion(&json!({"findings":[{"blocking":false,"message":"symbol not found","severity":"low"}]})).unwrap();
@@ -2140,7 +2207,7 @@ mod tests {
         assert!(instructions.iter().map(|b| estimate_tokens(&b.content)).sum::<usize>() + context.iter().map(|b| estimate_tokens(&b.content)).sum::<usize>() <= CONTEXT_TOKEN_BUDGET);
         assert!(omissions.is_empty());
         assert!(context.iter().any(|b| b.content.contains("guidance-marker")));
-        let evidence = &context.last().unwrap().content;
+        let evidence = guided.turn_context(&state).unwrap();
         assert!(evidence.len() < 10_000);
         assert!(evidence.contains(&path_preview));
         assert!(evidence.contains(&format!("Omitted full-file paths: {omitted_paths}")));
@@ -2452,6 +2519,7 @@ mod tests {
             obligations: None,
         };
         let completion = ReviewCompletion {
+            requirements_assessment: None,
             obligation_assessments: vec![],
             findings: vec![Finding {
                 blocking: false,
@@ -2529,6 +2597,7 @@ mod tests {
             obligations: None,
         };
         let completion = ReviewCompletion {
+            requirements_assessment: None,
             obligation_assessments: vec![],
             findings: vec![Finding {
                 blocking: false,
@@ -2571,6 +2640,7 @@ mod tests {
             obligations: None,
         };
         let completion = ReviewCompletion {
+            requirements_assessment: None,
             obligation_assessments: vec![],
             findings: vec![Finding {
                 blocking: false,
@@ -2655,7 +2725,7 @@ mod context_budgeting_tests {
         assert!(
             instructions
                 .iter()
-                .any(|b| b.content.contains("code reviewer")),
+                .any(|b| b.content.contains("Review the whole change")),
             "required skill instruction should be included"
         );
     }
