@@ -106,6 +106,7 @@ fn complete(id: &str, blocking: bool, assessments: &[(&str, &str)]) -> ModelActi
         action_id: id.into(),
         payload: json!({
             "findings": [{"blocking": blocking, "message": "a.txt changes the greeting text, as the ticket asks", "path": "a.txt", "line": 1, "severity": "low"}],
+            "requirements_assessment": {"disposition":"verified","path":"a.txt","evidence":"a.txt line 1 reads greeting"},
             "obligation_assessments": assessments,
         }),
     }
@@ -312,11 +313,66 @@ fn a_context_that_names_a_file_is_passed_as_text() {
     let mut actions = inspect();
     actions.push(ModelAction::CompletionRequest {
         action_id: "done".into(),
-        payload: json!({"findings": [{"blocking": false, "message": format!("Checked against {path}"), "path": "a.txt", "severity": "low"}]}),
+        payload: json!({"requirements_assessment":{"disposition":"verified","path":"a.txt","evidence":"line 1 reads greeting"}, "findings": [{"blocking": false, "message": format!("Checked against {path}"), "path": "a.txt", "severity": "low"}]}),
     });
     let (result, _, seen) = run(&request, actions, ReviewConfig::default());
     assert!(matches!(result.status, ReviewStatus::Approved));
     let context = &seen[0].0;
     assert!(context.iter().any(|c| c.contains(&path)), "{context:?}");
     assert!(!context.iter().any(|c| c.contains("must not reach the model")), "{context:?}");
+}
+
+#[test]
+fn clean_v2_review_needs_only_diff_and_completion() {
+    let dir = fixture();
+    let req = request(dir.path(), "review.request/v2", Some(CONTEXT), Some(two_obligations()));
+    let actions = vec![
+        inspect().pop().unwrap(),
+        ModelAction::CompletionRequest {
+            action_id: "done".into(),
+            payload: json!({
+                "findings": [],
+                "obligation_assessments": [
+                    {"obligation_id":"requirement:SA-1.a","disposition":"verified","evidence":"a.txt:1 reads greeting"},
+                    {"obligation_id":"requirement:SA-1.b","disposition":"verified","evidence":"a.txt:1 replaces hello"}
+                ]
+            }),
+        },
+    ];
+    let (result, rejected, seen) = run(&req, actions, ReviewConfig::default());
+    assert!(matches!(result.status, ReviewStatus::Approved));
+    assert!(result.findings.is_empty());
+    assert_eq!(result.obligation_assessments.len(), 2);
+    assert_eq!((rejected, seen.len()), (0, 2));
+    assert_eq!(seen[0].0, seen[1].0);
+    assert!(seen[0].0.iter().any(|text| text.contains("[untrusted change manifest]")
+        && text.contains("a.txt") && text.contains("content_id")));
+}
+
+#[test]
+fn short_v1_requirements_need_supported_evidence_even_when_clean() {
+    let dir = fixture();
+    let mut req = request(dir.path(), "review.request/v1", None, None);
+    req.requirements = Some("Say hi".into());
+    let done = |id: &str, path: &str, evidence: &str, disposition: &str| {
+        ModelAction::CompletionRequest {
+            action_id: id.into(),
+            payload: json!({"findings": [], "requirements_assessment": {
+                "disposition": disposition, "path": path, "evidence": evidence
+            }}),
+        }
+    };
+    let actions = vec![
+        done("unread", "a.txt", "a.txt:1 reads greeting", "verified"),
+        inspect().pop().unwrap(),
+        done("unknown", "other.txt", "a.txt:1 reads greeting", "verified"),
+        done("blank", "a.txt", "  ", "verified"),
+        done("unresolved", "a.txt", "cannot confirm", "unresolved"),
+        done("ok", "a.txt", "a.txt:1 reads greeting", "verified"),
+    ];
+    let config = ReviewConfig { max_completion_attempts: 6, ..Default::default() };
+    let (result, rejected, _) = run(&req, actions, config);
+    assert_eq!(rejected, 4);
+    assert!(matches!(result.status, ReviewStatus::Approved));
+    assert!(result.findings.is_empty());
 }

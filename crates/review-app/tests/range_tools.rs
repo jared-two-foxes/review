@@ -108,12 +108,11 @@ fn production_review_ranges_keep_identity_and_require_same_query_global_evidence
             assert!(!schema["required"].as_array().unwrap().iter().any(|v| v == parameter));
         }
     }
-    // General skill is a system instruction; base orientation is user context.
-    for role in ["instructions", "context"] {
-        assert!(seen[0][role].as_array().unwrap().iter().any(|v| {
-            v.as_str().unwrap().contains("offset is a 1-based starting line")
-        }), "shared range guidance missing from {role}");
-    }
+    let guidance = "offset is a 1-based starting line";
+    assert!(seen[0]["instructions"].to_string().contains(guidance));
+    assert!(!seen[0]["context"].to_string().contains(guidance));
+    assert!(seen.iter().all(|turn| turn["context"] == seen[0]["context"]
+        && turn["instructions"] == seen[0]["instructions"]));
     let expected_id = content_id_for_bytes(b"one\nneedle\nthree\nfour\n");
     for (i, text) in ["one\n", "needle\n", "three\n", "four\n"].iter().enumerate() {
         let value = tool_value(&seen, &format!("range{}", i + 1));
@@ -153,7 +152,9 @@ fn production_review_ranges_keep_identity_and_require_same_query_global_evidence
     let truncated = metadata.iter().find(|v| v["path"] == "large.txt").unwrap();
     assert_eq!(truncated["scope"], "file_range");
     assert_eq!(truncated["completeness"], false);
-    assert!(seen.last().unwrap()["context"].to_string().contains("Full-file read paths: []"));
+    assert!(!seen.last().unwrap()["history"].as_array().unwrap().iter().any(|item| {
+            item["feedback"].as_str().is_some_and(|text| text.contains("Full-file read paths: [") && !text.contains("Full-file read paths: []"))
+        }));
 }
 #[test]
 fn production_global_then_scoped_search_reuses_only_immutable_evidence() {
@@ -219,8 +220,8 @@ fn production_mutable_reads_invalidate_stale_full_file_evidence() {
         let (result, _) = run_review_with_provider(&req, &config, provider, None).unwrap();
         assert!(matches!(result.status, ReviewStatus::Approved), "{target}");
         let seen = seen.lock().unwrap();
-        assert!(seen[2]["context"].to_string().contains("Full-file read paths: [\"a.txt\"]".replace('\"', "\\\"").as_str()));
-        assert!(seen[3]["context"].as_array().unwrap().iter().any(|v| v.as_str().unwrap().contains("Full-file read paths: []")));
+        assert!(seen[2]["history"].to_string().contains("Full-file read paths: [\"a.txt\"]".replace('\"', "\\\"").as_str()));
+        assert!(!seen[3]["history"].to_string().contains("Full-file read paths:"));
         assert_eq!(tool_value(&seen, "full")["content_id"], content_id_for_bytes(b"one\nneedle\nthree\nfour\n"));
         assert_eq!(tool_value(&seen, "range")["content_id"], content_id_for_bytes(b"changed\nsecond\n"));
     }
@@ -260,7 +261,9 @@ fn production_large_empty_head_can_complete_with_exhaustive_diffs() {
         let seen = seen.lock().unwrap();
         for i in 0..20 { assert!(tool_value(&seen, &format!("diff{i}"))["content"].as_str().unwrap().contains("-before")); }
         assert_eq!(tool_value(&seen, "empty0")["content"], "");
-        assert!(seen.last().unwrap()["context"].to_string().contains("Full-file read paths: []"));
+        assert!(!seen.last().unwrap()["history"].as_array().unwrap().iter().any(|item| {
+            item["feedback"].as_str().is_some_and(|text| text.contains("Full-file read paths: [") && !text.contains("Full-file read paths: []"))
+        }));
     }
 }
 
@@ -288,7 +291,7 @@ fn global_same_query_recovery_does_not_bypass_original_review_gates() {
         let expected = match case {
             "coverage" => "You must read all changed files",
             "finding_path" => "must only reference files that have been inspected",
-            "requirements" => "must reference the provided requirements",
+            "requirements" => "Include requirements_assessment",
             "exploration" => "Call list_directory",
             "skill" => "Skill-specific requirements not met",
             _ => unreachable!(),

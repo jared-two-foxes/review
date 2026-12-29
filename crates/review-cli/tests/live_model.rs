@@ -10,7 +10,7 @@ use std::process::Command;
 /// from depending on credentials or a network service while providing a
 /// reproducible check against a real repository and model.
 #[test]
-fn live_binary_emits_verdict_with_findings() {
+fn live_binary_emits_consistent_verdict() {
     if std::env::var("REVIEW_LIVE_TEST").is_err() {
         eprintln!("skipping live model test: set REVIEW_LIVE_TEST=1 to run");
         return;
@@ -62,10 +62,7 @@ fn live_binary_emits_verdict_with_findings() {
         result["status"], "INDETERMINATE",
         "live review must reach a verdict; stdout={stdout}"
     );
-    assert!(
-        result["findings"]
-            .as_array()
-            .is_some_and(|findings| !findings.is_empty()),
-        "live review must emit at least one finding; stdout={stdout}"
-    );
+    let findings = result["findings"].as_array().expect("expected findings array");
+    let blocking = findings.iter().any(|finding| finding["blocking"] == true);
+    assert_eq!(result["status"], if blocking { "CHANGES_REQUESTED" } else { "APPROVED" });
 }

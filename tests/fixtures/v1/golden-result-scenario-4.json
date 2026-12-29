@@ -13,8 +13,8 @@
   "skills": [
     {
       "id": "general-implementation-review",
-      "version": "1.1.0",
-      "content_hash": "sha256:876a631ce4db0537fc852dfc710fffdc11fdb62fc2670b9fa3ae35ca5c6d03e8"
+      "version": "1.2.0",
+      "content_hash": "sha256:56a3f0c9bd00873241b95c1ff2fdafd96d4f06da3aa62db4262a3130cea90c3e"
     }
   ]
 }
