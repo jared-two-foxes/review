@@ -376,3 +376,30 @@ fn short_v1_requirements_need_supported_evidence_even_when_clean() {
     assert!(matches!(result.status, ReviewStatus::Approved));
     assert!(result.findings.is_empty());
 }
+
+#[test]
+fn only_current_complete_patches_satisfy_remediation_coverage() {
+    let dir = fixture();
+    let req = request(dir.path(), "review.request/v1", None, None);
+    let clean = || ModelAction::CompletionRequest {
+        action_id: "done".into(), payload: json!({"findings":[]}),
+    };
+    let config = |path: &str| ReviewConfig {
+        prefetch_diffs: vec![path.into()], max_turns: 1, ..Default::default()
+    };
+    let (result, rejected, seen) = run(&req, vec![clean()], config("a.txt"));
+    assert!(matches!(result.status, ReviewStatus::Approved));
+    assert_eq!(rejected, 0);
+    assert!(seen[0].0.iter().any(|block| block.contains("+greeting") && block.contains("-hello")));
+    for path in ["other.txt", "*.txt"] {
+        let (result, rejected, _) = run(&req, vec![clean()], config(path));
+        assert!(matches!(result.status, ReviewStatus::Indeterminate));
+        assert_eq!(rejected, 1);
+    }
+    let mut working = req;
+    working.head_ref = ":working".into();
+    std::fs::write(dir.path().join("a.txt"), "long patch\n".repeat(1000)).unwrap();
+    let (result, rejected, _) = run(&working, vec![clean()], config("a.txt"));
+    assert!(matches!(result.status, ReviewStatus::Indeterminate));
+    assert_eq!(rejected, 1);
+}

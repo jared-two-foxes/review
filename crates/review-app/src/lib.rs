@@ -93,6 +93,8 @@ pub struct ReviewConfig {
     /// checkpoint stay bound to the criteria alone.  Every run that writes or
     /// resumes the checkpoint must supply the same identity.
     pub resume_identity: Option<String>,
+    /// Candidate paths only. The engine generates all patch bytes locally.
+    pub prefetch_diffs: Vec<String>,
 }
 
 /// Priority level for context blocks during budgeting.
@@ -155,6 +157,7 @@ impl Default for ReviewConfig {
             resume: false,
             resume_from: None,
             resume_identity: None,
+            prefetch_diffs: vec![],
         }
     }
 }
@@ -448,12 +451,7 @@ pub fn run_review_with_provider<P: ModelProvider>(
     let inventory = GetChangedFilesTool::new(open_repo(path)?, base.clone(), head.clone());
     let manifest = ChangeManifest::prepare(&inventory)?;
     catalog.register(inventory);
-    catalog.register(ReadDiffTool::new(
-        open_repo(path)?,
-        base.clone(),
-        head.clone(),
-        byte_limit,
-    ));
+    let diff = ReadDiffTool::new(open_repo(path)?, base.clone(), head.clone(), byte_limit);
     catalog.register(ReadFileTool::new(
         open_repo(path)?,
         head.clone(),
@@ -492,6 +490,18 @@ pub fn run_review_with_provider<P: ModelProvider>(
         .with_requirements(requirements)
         .with_project_guidance(project_guidance);
     app.manifest = Some(manifest);
+    if !config.prefetch_diffs.is_empty() {
+        // Prefetch must never displace project guidance or skill instructions.
+        let state = app.initialize(request).map_err(|e| format!("{e:?}"))?.initial_state;
+        let (instructions, context, _) = app.build_budgeted_context(&state);
+        let used = instructions.iter().map(|b| estimate_tokens(&b.content)).sum::<usize>()
+            + context.iter().map(|b| estimate_tokens(&b.content)).sum::<usize>();
+        let remaining = CONTEXT_TOKEN_BUDGET.saturating_sub(used) * 4;
+        if let Some(manifest) = &mut app.manifest {
+            manifest.prefetch(&diff, &config.prefetch_diffs, remaining);
+        }
+    }
+    catalog.register(diff);
     let limits = Limits {
         max_turns: config.max_turns,
         max_tool_calls: config.max_tool_calls,
@@ -627,6 +637,7 @@ pub struct Finding {
 pub struct ReviewError(String);
 
 struct ChangeManifest {
+    supplied: Vec<String>,
     paths: Vec<String>,
     prompt: String,
 }
@@ -663,7 +674,40 @@ impl ChangeManifest {
             data["inventory_incomplete"] = json!(true);
             prompt = render(&data);
         }
-        Ok(Self { paths, prompt })
+        Ok(Self { paths, prompt, supplied: vec![] })
+    }
+
+    // Include only complete text patches for literal changed paths. An absent,
+    // oversized, denied or binary patch leaves the ordinary coverage gate intact.
+    fn prefetch(&mut self, diff: &ReadDiffTool, candidates: &[String], available: usize) {
+        if self.paths.len() > LARGE_CHANGE_THRESHOLD {
+            return;
+        }
+        let policy = SecurityPolicy::new();
+        let mut remaining = available.min(8192);
+        for path in candidates.iter().take(8) {
+            if remaining == 0 { break; }
+            if !self.paths.contains(path) || self.supplied.contains(path)
+                || policy.is_path_denied(path) || path.split('/').any(|part| part.starts_with('.'))
+                || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+            {
+                continue;
+            }
+            let result = diff.execute(&json!({"path":path}));
+            if !matches!(result.status, ToolStatus::Succeeded)
+                || result.value["truncated"] != false
+                || !result.value["content"].as_str().is_some_and(|patch|
+                    patch.contains("\n@@ ") && !patch.contains(char::REPLACEMENT_CHARACTER))
+            {
+                continue;
+            }
+            let block = format!("\n[untrusted complete read_diff result, supplied for inspection] {}", result.value);
+            if block.len() <= remaining {
+                remaining -= block.len();
+                self.prompt.push_str(&block);
+                self.supplied.push(path.clone());
+            }
+        }
     }
 }
 
@@ -907,7 +951,7 @@ impl AgentApplication for ReviewApplication {
                     }
                 }),
                 changed_files: self.manifest.as_ref().map(|m| m.paths.clone()).unwrap_or_default(),
-                inspected_paths: vec![],
+                inspected_paths: self.manifest.as_ref().map(|m| m.supplied.clone()).unwrap_or_default(),
                 has_truncated_search: false,
                 full_file_read_paths: vec![],
                 scoped_search_queries: vec![],

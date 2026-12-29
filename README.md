@@ -79,6 +79,14 @@ Use `verified`, `not_applicable`, or `unresolved` with concrete evidence. The pa
 an inspected changed file unless the diff is empty. Unresolved free-text requirements require a
 blocking finding. This is a model completion field only. CLI request and result schemas are unchanged.
 
+### Remediation diff prefetch
+
+`--prefetch-diffs '["src/unchanged.rs"]'` optionally supplies complete current text patches
+for inspection in the opening prompt. The CLI generates patches from the actual review targets.
+It accepts up to eight candidate paths, with 8 KiB total patch context for changes of up to
+20 files. Denied, missing, ambiguous, incomplete or oversized patches receive no inspection
+credit. This option never supplies prior approvals, full-file evidence or obligation answers.
+
 ### Resuming a stopped review
 
 A review that stops early (tool-call, turn, budget or stall limit, Ctrl-C, or a crash) can continue from where it stopped instead of starting over:
